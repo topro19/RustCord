@@ -210,6 +210,10 @@ impl RustCord {
                 }
             }
         });
+        let fake_stream = self
+            .rencord
+            .enabled(rencord::plugins::fake_nitro::ID)
+            .is_some_and(|p| p.settings.bool("enableStreamQualityBypass"));
         self.share_picker = Some(SharePicker {
             sources: None,
             rx,
@@ -217,7 +221,7 @@ impl RustCord {
             windows_tab: false,
             selected: None,
             // Discord's defaults: 1080p60 with Nitro, 720p30 without.
-            quality: if self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|p| p > 0) {
+            quality: if self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|p| p > 0) || fake_stream {
                 voice::StreamQuality { max_height: 1080, fps: 60 }
             } else {
                 voice::StreamQuality { max_height: 720, fps: 30 }
@@ -236,6 +240,13 @@ impl RustCord {
         };
         let key = stream_key(guild, channel, me);
         log::info!("go live: requesting {key}");
+        if self.rencord.enabled(rencord::plugins::streamer_mode_on_stream::ID).is_some() {
+            self.streamer_mode_saved.get_or_insert(self.prefs.streamer_mode);
+            if !self.prefs.streamer_mode {
+                self.prefs.streamer_mode = true;
+                crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            }
+        }
         self.backend.send(Command::StreamCreate { guild, channel });
         self.go_live = Some(GoLive {
             key,
@@ -259,6 +270,12 @@ impl RustCord {
         log::info!("go live: stopping {}", g.key);
         if let Some(h) = &g.handle {
             h.stop();
+        }
+        if let Some(prev) = self.streamer_mode_saved.take() {
+            if self.prefs.streamer_mode != prev {
+                self.prefs.streamer_mode = prev;
+                crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            }
         }
         self.backend.send(Command::StreamDelete(g.key));
     }

@@ -1668,7 +1668,7 @@ impl RustCord {
             // Animated avatars and decorations play while the row is hovered.
             let avatar = recipient.map(|u| super::avatar_uri(u, 64, resp.hovered())).or(avatar);
             paint_avatar(ui, av, avatar, &name);
-            if let Some(deco) = recipient.and_then(|u| super::decoration_uri(u, resp.hovered())) {
+            if let Some(deco) = recipient.and_then(|u| self.decoration_url_for(u, resp.hovered())) {
                 egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
             }
             if let Some(u) = recipient {
@@ -1960,7 +1960,7 @@ impl RustCord {
         let av = Rect::from_min_size(pos2(area.left() + 4.0, cy - 16.0), vec2(32.0, 32.0));
         let avatar = me.as_ref().map(|m| super::avatar_uri(m, 64, resp.hovered())).or(avatar.clone());
         paint_avatar(ui, av, avatar, &name);
-        if let Some(deco) = me.as_ref().and_then(|m| super::decoration_uri(m, resp.hovered())) {
+        if let Some(deco) = me.as_ref().and_then(|m| self.decoration_url_for(m, resp.hovered())) {
             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
         }
         // Green ring while you talk in a call, like the channel list's.

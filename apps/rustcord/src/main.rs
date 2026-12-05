@@ -23,8 +23,10 @@ mod captcha_view;
 #[cfg(feature = "memprof")]
 mod memprof;
 mod embed_view;
+mod external_cosmetics;
 mod video_player;
 mod net_images;
+mod oneko;
 mod lottie;
 mod palette;
 mod shortcodes;

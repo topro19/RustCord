@@ -323,8 +323,18 @@ impl RustCord {
             ui.add_space(if shown == 0 && m.attachments.is_empty() && m.sticker_items.is_empty() && m.poll.is_none() { 2.0 } else { 4.0 });
             shown += 1;
         };
+        let fake_nitro_on = self.rencord.enabled(rencord::plugins::fake_nitro::ID).is_some();
         for (idx, e, extras) in merged(&m.embeds) {
             if e.kind.as_deref() == Some("poll_result") {
+                continue;
+            }
+            if fake_nitro_on
+                && matches!(e.kind.as_deref(), Some("image"))
+                && e.url.as_deref().is_some_and(|u| {
+                    rencord::plugins::fake_nitro::parse_fake_nitro_media_url(u).is_some()
+                        && m.content.contains(u)
+                })
+            {
                 continue;
             }
             let parts = Parts::of(e);

@@ -588,7 +588,22 @@ impl RustCord {
 
     /// The profile theme's two colours (0xRRGGBB), when themes are shown.
     fn theme_colors(&self, user: Id, guild: Option<Id>) -> Option<(u32, u32)> {
-        self.profile_for(user, guild)?.theme_colors().filter(|_| super::PROFILE_THEMES.load(std::sync::atomic::Ordering::Relaxed))
+        if !super::PROFILE_THEMES.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let profile = self.profile_for(user, guild)?;
+        let official = profile.theme_colors();
+        let Some(fpt) = self.rencord.enabled(rencord::plugins::fake_profile_themes::ID) else {
+            return official;
+        };
+        let bio_colors = profile
+            .bio()
+            .and_then(rencord::plugins::fake_profile_themes::extract_bio_colors);
+        if fpt.settings.bool("nitroFirst") {
+            official.or(bio_colors)
+        } else {
+            bio_colors.or(official)
+        }
     }
 
     fn card_theme(&self, user: Id, guild: Option<Id>) -> Option<(Color32, Color32, Color32)> {
@@ -1143,7 +1158,7 @@ impl RustCord {
             .unwrap_or(Color32::from_rgb(0x1e, 0x1f, 0x22));
         ui.painter().rect_filled(banner, top, banner_color);
         // (Not clickable: Discord's banners open nothing, on any card.)
-        if let Some(url) = profile.and_then(|p| p.banner_url()) {
+        if let Some(url) = self.banner_url_for(user.id, profile) {
             super::paint_cover(ui, banner, &super::anim(&url), top);
         }
         // Round buttons in the banner's corner: Friend / Add Friend (other
@@ -1194,7 +1209,7 @@ impl RustCord {
             }
         }
         // Profiles always play the decoration, like Discord's.
-        if let Some(deco) = super::decoration_uri(&user, true) {
+        if let Some(deco) = self.decoration_url_for(&user, true) {
             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
         }
         let dot = av_size * 0.1;
@@ -1456,6 +1471,16 @@ impl RustCord {
                     if kind == CardKind::Account {
                         super::bot_badge(ui, t, &user);
                     }
+                    if self.rencord.enabled(rencord::plugins::platform_indicators::ID).is_some_and(|p| p.settings.bool("badges")) {
+                        if let Some(pres) = self.store.presences.get(&user.id) {
+                            let (pr, _) = ui.allocate_exact_size(vec2(0.0, 20.0), Sense::hover());
+                            let painter = ui.painter().clone();
+                            let w = self.paint_platform_indicators(ui, &painter, pr.left(), pr.center().y, Some(pres), "badges", None);
+                            if w > 0.0 {
+                                ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                            }
+                        }
+                    }
                     if !badges.is_empty() || rustcord.is_some() {
                         // (A frame doesn't wrap by itself: start the next row when it won't fit.)
                         if ui.cursor().left() > ui.max_rect().left() + 1.0 && ui.available_size_before_wrap().x < badges_w {
@@ -1631,19 +1656,28 @@ impl RustCord {
                 }
             }
 
-            if let Some(bio) = profile.and_then(|p| p.bio()) {
-                if expandable {
-                    // Three lines, then "View Full Bio" (the full profile).
-                    ui.add_space(match kind {
-                        CardKind::Panel => 20.0,
-                        CardKind::Account => 7.0,
-                        _ => 12.0,
-                    });
-                    out.expand |= self.clamped_bio(ui, t, guild, bio, actions);
+            if let Some(raw_bio) = profile.and_then(|p| p.bio()) {
+                let cleaned;
+                let bio = if self.rencord.enabled(rencord::plugins::fake_profile_themes::ID).is_some() {
+                    cleaned = rencord::plugins::fake_profile_themes::strip_3y3(raw_bio);
+                    cleaned.trim()
                 } else {
-                    ui.add_space(24.0);
-                    let fake = Message { guild_id: guild, ..Default::default() };
-                    self.render_bio(ui, &fake, bio, t.text_normal, actions);
+                    raw_bio
+                };
+                if !bio.is_empty() {
+                    if expandable {
+                        // Three lines, then "View Full Bio" (the full profile).
+                        ui.add_space(match kind {
+                            CardKind::Panel => 20.0,
+                            CardKind::Account => 7.0,
+                            _ => 12.0,
+                        });
+                        out.expand |= self.clamped_bio(ui, t, guild, bio, actions);
+                    } else {
+                        ui.add_space(24.0);
+                        let fake = Message { guild_id: guild, ..Default::default() };
+                        self.render_bio(ui, &fake, bio, t.text_normal, actions);
+                    }
                 }
             }
 
@@ -2377,7 +2411,7 @@ impl RustCord {
         let is_me = Some(user.id) == self.store.me_id();
         let blocked = self.store.relationships.get(&user.id).is_some_and(|r| r.kind == 2);
         let profile = self.profile_for(user.id, guild);
-        let banner = profile.and_then(|p| p.banner_url()).map(|u| u.replace("size=600", "size=1024"));
+        let banner = self.banner_url_for(user.id, profile).map(|u| u.replace("size=600", "size=1024"));
         // Servers you may invite people to and they aren't in already.
         let shared: Vec<Id> = profile.map(|p| p.mutual_guilds.iter().map(|g| g.id).collect()).unwrap_or_default();
         let servers: Vec<(Id, String)> = if is_me || user.bot {
@@ -3096,7 +3130,7 @@ impl RustCord {
                     let mut shapes = Vec::new();
                     fade_rrect(&mut shapes, modal, corner, 300.0, theme::modal_shade(base, dark, 0.8), theme::modal_shade(base, dark, 0.2));
                     ui.painter().extend(shapes);
-                    if let Some(banner) = profile.as_ref().and_then(|p| p.banner_url()) {
+                    if let Some(banner) = self.banner_url_for(user.id, profile.as_ref()) {
                         paint_backdrop(ui, modal, corner, &banner, if dark { 0.3 } else { 0.4 });
                     }
                 }
@@ -3597,7 +3631,7 @@ impl RustCord {
             let corner = Rounding { nw: 12.0 - inset, ne: 12.0 - inset, sw: 0.0, se: 0.0 };
             let color = profile.as_ref().and_then(|p| p.accent_color()).map(rgb).unwrap_or_else(|| crate::style::color_for(u.display_name()));
             ui.painter().rect_filled(banner, corner, color);
-            if let Some(url) = profile.as_ref().and_then(|p| p.banner_url()) {
+            if let Some(url) = self.banner_url_for(u.id, profile.as_ref()) {
                 super::paint_cover(ui, banner, &super::anim(&url), corner);
             }
             // Close, over the banner.

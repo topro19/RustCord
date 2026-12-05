@@ -327,9 +327,14 @@ pub mod idle {
     static FOREGROUND: AtomicBool = AtomicBool::new(true);
     static BUSY: AtomicBool = AtomicBool::new(false);
     static IN_CALL: AtomicBool = AtomicBool::new(false);
+    static DISABLE_CALL_IDLE: AtomicBool = AtomicBool::new(false);
 
     fn now() -> u64 {
         (super::ms_since_start() / 1000) as u64
+    }
+
+    pub fn set_disable_call_idle(on: bool) {
+        DISABLE_CALL_IDLE.store(on, Relaxed);
     }
 
     /// From the UI thread, every frame.
@@ -401,7 +406,7 @@ pub mod idle {
                 let now = now();
                 if !IN_CALL.load(Relaxed) {
                     call = None;
-                } else if !BUSY.load(Relaxed) {
+                } else if !BUSY.load(Relaxed) && !DISABLE_CALL_IDLE.load(Relaxed) {
                     let size = super::working_set_mb();
                     let call = call.get_or_insert_default();
                     if call.due(now, size) {

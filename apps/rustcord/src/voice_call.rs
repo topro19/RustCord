@@ -646,7 +646,12 @@ impl RustCord {
     /// activities with others" is off. Only sends when something changed.
     pub fn sync_rpc_presence(&mut self) {
         let share = self.discord_setting("show_current_game", true);
-        let now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().cloned().collect() } else { Vec::new() };
+        let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().cloned().collect() } else { Vec::new() };
+        if let Some(p) = self.rencord.enabled(rencord::plugins::custom_rpc::ID) {
+            if let Some(custom) = rencord::plugins::custom_rpc::build_rpc_activity(&p.settings, self.app_started_unix, self.custom_rpc_started_unix) {
+                now.push(custom);
+            }
+        }
         if self.rpc_sent.as_ref() == Some(&now) {
             return;
         }
@@ -1085,15 +1090,27 @@ impl RustCord {
         };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
         let phase = v.phase;
-        let (label, color) = if connected {
-            ("Voice Connected", ping_color(ping))
+        let call_timer = connected
+            .then(|| {
+                let ct = self.rencord.enabled(rencord::plugins::call_timer::ID)?;
+                let secs = v.connected_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+                Some(rencord::plugins::call_timer::format_from_settings(&ct.settings, secs))
+            })
+            .flatten();
+        let (label_owned, color) = if connected {
+            let text = match call_timer {
+                Some(t) => format!("Voice Connected · {t}"),
+                None => "Voice Connected".to_string(),
+            };
+            (text, ping_color(ping))
         } else if rejoining {
-            ("Reconnecting…", VOICE_YELLOW)
+            ("Reconnecting…".to_string(), VOICE_YELLOW)
         } else if phase == "securing" {
-            ("Securing…", VOICE_YELLOW)
+            ("Securing…".to_string(), VOICE_YELLOW)
         } else {
-            ("RTC Connecting…", VOICE_YELLOW)
+            ("RTC Connecting…".to_string(), VOICE_YELLOW)
         };
+        let label = label_owned.as_str();
         let bold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
         let label_w = ui.painter().layout_no_wrap(label.into(), bold.clone(), color).size().x;
         let status = Rect::from_min_size(pos2(rect.left(), rect.top() + 1.0), vec2(label_w + 30.0, 22.0));

@@ -302,7 +302,18 @@ impl RustCord {
                     .map(rgb)
                     .unwrap_or_else(|| rgb(TILE_COLORS[(id.0 >> 22) as usize % TILE_COLORS.len()]));
                 // Animated banners stay still here: a call can run for hours.
-                let banner = profile.and_then(|p| p.banner_url()).map(|u| u.replace(".gif", ".png"));
+                let official_banner = profile.and_then(|p| p.banner_url()).map(|u| u.replace(".gif", ".png"));
+                let banner = match self.rencord.enabled(rencord::plugins::usrbg::ID) {
+                    Some(u) if u.settings.bool("voiceBackground") => {
+                        let custom = self.usrbg_banners.get(&id).cloned();
+                        if u.settings.bool("nitroFirst") {
+                            official_banner.or(custom)
+                        } else {
+                            custom.or(official_banner)
+                        }
+                    }
+                    _ => official_banner,
+                };
                 let flags = self.store.voice_flags.get(&id).copied().unwrap_or_default();
                 let (muted, deafened) = if Some(id) == me { (self.self_mute || self.self_deaf, self.self_deaf) } else { (flags.muted, flags.deafened) };
                 let me_tile = Some(id) == me;

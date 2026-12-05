@@ -303,6 +303,8 @@ pub struct RustCord {
     pub dev_wave: Option<(Id, bool)>,
     /// The header's Threads popout: (channel, anchor, frame opened).
     pub threads_popout: Option<(Id, Pos2, u64)>,
+    /// Rencord's Summaries popout: (channel, anchor, frame opened).
+    pub summaries_popout: Option<(Id, Pos2, u64)>,
     /// The forum channel that's open: its posts, filters and New Post form.
     pub forum: crate::ui::forum::ForumState,
     /// Markdown `**bold**` is drawn semibold (600) instead of bold (700)
@@ -419,6 +421,20 @@ pub struct RustCord {
     pub rpc_activities: std::collections::BTreeMap<u64, (String, serde_json::Value)>,
     /// What RustCord last put in your presence, so it's only re-sent when it changes.
     pub rpc_sent: Option<Vec<(String, serde_json::Value)>>,
+    /// Unix timestamps (seconds) for CustomRPC timestamp modes.
+    pub app_started_unix: u64,
+    pub custom_rpc_started_unix: u64,
+    /// Saved streamer_mode before StreamerModeOnStream toggled it on.
+    pub streamer_mode_saved: Option<bool>,
+    /// Rencord's oneko cursor-chasing cat state.
+    pub oneko: crate::oneko::OnekoState,
+    /// USRBG custom banners by user ID.
+    pub usrbg_banners: HashMap<Id, String>,
+    pub usrbg_requested: bool,
+    /// Decor community avatar decoration hashes by user ID.
+    pub decor_hashes: HashMap<Id, Option<String>>,
+    pub decor_wanted: std::cell::RefCell<HashSet<Id>>,
+    pub decor_requested: HashSet<Id>,
     /// When Spotify was last looked at (for "Listening to Spotify").
     pub spotify_at: Option<Instant>,
     /// The gateway session is new: what Spotify plays must be sent even if unchanged.
@@ -682,6 +698,7 @@ impl RustCord {
             relationship_busy: Default::default(),
             dev_wave: None,
             threads_popout: None,
+            summaries_popout: None,
             forum: Default::default(),
             markup_semibold: Default::default(),
             markup_wrapped: Default::default(),
@@ -743,6 +760,15 @@ impl RustCord {
             soundboard: Default::default(),
             rpc_activities: Default::default(),
             rpc_sent: None,
+            app_started_unix: now_ms() / 1000,
+            custom_rpc_started_unix: now_ms() / 1000,
+            streamer_mode_saved: None,
+            oneko: Default::default(),
+            usrbg_banners: HashMap::new(),
+            usrbg_requested: false,
+            decor_hashes: HashMap::new(),
+            decor_wanted: Default::default(),
+            decor_requested: HashSet::new(),
             spotify_at: None,
             spotify_fresh: false,
             registry: HashMap::new(),
@@ -1148,6 +1174,7 @@ impl RustCord {
         self.pins = None;
         self.pin_confirm = None;
         self.threads_popout = None;
+        self.summaries_popout = None;
         self.interaction = None;
         self.interaction_failed = None;
         self.bot_modal = None;
@@ -1632,6 +1659,12 @@ impl RustCord {
                     self.registry.insert(user, (row, answer.now, at));
                 }
             }
+            Event::Usrbg(map) => {
+                self.usrbg_banners = map;
+            }
+            Event::Decor(map) => {
+                self.decor_hashes.extend(map);
+            }
             Event::CachedReady(v) => {
                 // Only while nothing live has arrived yet: the real READY
                 // replaces all of this (and marks loaded messages stale).
@@ -1696,6 +1729,7 @@ impl RustCord {
                 self.api_get_once("us:settings", "/users/@me/settings");
                 self.start_registry(false);
                 self.rpc_sent = None;
+                self.sync_rpc_presence();
                 // (A new session starts with a bare presence: Spotify is told again.)
                 self.spotify_fresh = true;
                 self.spotify_at = None;
@@ -2996,6 +3030,13 @@ impl RustCord {
         let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let content = self.expand_shortcodes(&content, channel);
         let content = self.resolve_mentions(&content, channel);
+        let content = if let Some(fn_plugin) = self.rencord.enabled(rencord::plugins::fake_nitro::ID) {
+            rencord::plugins::fake_nitro::transform_message_emojis(&fn_plugin.settings, &content, |id| {
+                self.real_custom_emoji_access(id, Some(channel)) == crate::features::EmojiAccess::Usable
+            })
+        } else {
+            content
+        };
 
         let reply = self.reply.take().filter(|r| r.channel == channel);
         let mut out = OutgoingMessage {
@@ -3119,6 +3160,17 @@ impl RustCord {
     }
 
     pub fn run_plugin_action(&mut self, channel: Id, msg: Id, plugin: usize, action: &str) {
+        if action == "copy_emoji_md" {
+            if let Some(m) = self.store.message(channel, msg) {
+                let emojis = rencord::plugins::copy_emoji_markdown::extract_custom_emojis(&m.content);
+                if !emojis.is_empty() {
+                    let joined = emojis.join(" ");
+                    self.ctx.copy_text(joined.clone());
+                    self.toast(format!("Copied {joined}"), false);
+                }
+            }
+            return;
+        }
         let outcome = match self.store.message_mut(channel, msg) {
             Some(m) => self.rencord.run_message_action(plugin, action, m),
             None => return,
@@ -4056,6 +4108,26 @@ impl eframe::App for RustCord {
         self.spotify_panel_tick(ctx);
         self.spam_warnings_tick();
         self.registry_tick();
+        if !self.demo {
+            if !self.usrbg_requested && self.rencord.enabled(rencord::plugins::usrbg::ID).is_some() {
+                self.usrbg_requested = true;
+                self.backend.send(Command::FetchUsrbg);
+            }
+            if self.rencord.enabled(rencord::plugins::decor::ID).is_some_and(|p| p.settings.bool("agreedToGuidelines")) {
+                let batch: Vec<Id> = self
+                    .decor_wanted
+                    .borrow_mut()
+                    .drain()
+                    .filter(|id| self.decor_requested.insert(*id))
+                    .take(50)
+                    .collect();
+                if !batch.is_empty() {
+                    self.backend.send(Command::FetchDecor(batch));
+                }
+            } else {
+                self.decor_wanted.borrow_mut().clear();
+            }
+        }
         self.calls_tick();
         self.streams_tick();
         // An AutoMod alert's "Remove Restrictions" finished.
@@ -4074,6 +4146,9 @@ impl eframe::App for RustCord {
         self.leaving_ui(ctx);
         self.incoming_call_ui(ctx);
         self.toasts_ui(ctx);
+        if let Some(neko) = self.rencord.enabled(rencord::plugins::oneko::ID) {
+            self.oneko.draw(ctx, neko.settings.number("speed") as f32);
+        }
         // Everything floating is drawn: ease in what just opened, out what closed.
         crate::ui::motion::end_frame(ctx);
         self.autoscroll.after_ui(ctx);
@@ -4113,6 +4188,7 @@ impl eframe::App for RustCord {
             let (input, foreground) = ctx.input(|i| (!i.events.is_empty(), i.focused && i.viewport().minimized != Some(true)));
             let in_call = self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
             let busy = self.audio.is_playing() || self.gif_picker.is_some() || self.emoji_picker.is_some();
+            crate::diagnostics::idle::set_disable_call_idle(self.rencord.enabled(rencord::plugins::disable_call_idle::ID).is_some());
             crate::diagnostics::idle::note(input, foreground, busy, in_call);
         }
         // Hand heap the allocator no longer uses back to Windows: shortly

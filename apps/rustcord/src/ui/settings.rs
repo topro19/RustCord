@@ -3000,11 +3000,24 @@ impl RustCord {
             });
             ui.add_space(8.0);
         }
+        let mut sync_rpc = false;
         for (i, on) in toggles {
+            if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
+                if on {
+                    self.custom_rpc_started_unix = crate::app::now_ms() / 1000;
+                }
+                sync_rpc = true;
+            }
             self.rencord.set_enabled(i, on);
         }
         for (i, key, value) in changes {
+            if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
+                sync_rpc = true;
+            }
             self.rencord.set_setting(i, key, value);
+        }
+        if sync_rpc {
+            self.sync_rpc_presence();
         }
     }
 

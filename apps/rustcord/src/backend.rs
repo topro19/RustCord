@@ -169,6 +169,10 @@ pub enum Command {
     Registry { me: Id, share: bool, invisible: bool },
     /// Ask the registry whether these users are on RustCord (profiles being drawn).
     RegistryLookup(Vec<Id>),
+    /// Fetch the USRBG custom banner map once.
+    FetchUsrbg,
+    /// Fetch Decor avatar decoration hashes for a batch of user IDs.
+    FetchDecor(Vec<Id>),
     /// Op 8 by name: members whose username / nickname starts with `query`.
     SearchMembers { guild: Id, query: String },
     /// Go Live, op 18: ask to stream in this call.
@@ -261,6 +265,10 @@ pub enum Event {
     Rpc(crate::rpc::RpcEvent),
     /// Whether some users are on RustCord, as of now (the RustCord badge).
     Registry(crate::registry::Answer),
+    /// USRBG banner URLs by user ID.
+    Usrbg(std::collections::HashMap<Id, String>),
+    /// Decor avatar decoration hashes by user ID (`None` = no decoration set).
+    Decor(std::collections::HashMap<Id, Option<String>>),
 }
 
 /// Your last presence (status + custom status) on disk, so the next launch
@@ -1431,6 +1439,12 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::RegistryLookup(users) => {
                 tokio::spawn(crate::registry::ask(em.clone(), users));
+            }
+            Command::FetchUsrbg => {
+                tokio::spawn(crate::external_cosmetics::fetch_usrbg(em.clone()));
+            }
+            Command::FetchDecor(users) => {
+                tokio::spawn(crate::external_cosmetics::fetch_decor(em.clone(), users));
             }
             Command::Api { tag, method, path, body } => {
                 let (http, em) = (http.clone(), em.clone());

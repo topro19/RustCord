@@ -780,6 +780,8 @@ impl Tile {
 enum GifAction {
     Back,
     Send(String),
+    SendKeepOpen(String),
+    Copy(String),
     Page(GifPage),
     Category(String),
     Favourite(FavoriteGif),
@@ -811,7 +813,7 @@ fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, played: &mut V
 /// tiles show a still and the hovered one plays once the pointer rests on
 /// it. The hovered tile gets a star (favourite) when `favs` is loaded.
 #[allow(clippy::too_many_arguments)]
-fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Frecency>, autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
+fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Frecency>, autoplay: bool, better_gif: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
     ScrollArea::vertical().id_salt(("gif_grid", salt)).auto_shrink([false, false]).show(ui, |ui| {
         let gap = 6.0;
         let col_w = ((ui.available_width() - gap) / 2.0).floor();
@@ -857,6 +859,7 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Fre
             }
             ui.painter().rect_stroke(rect, 6.0, Stroke::new(2.0_f32, t.accent));
             let mut on_star = false;
+            let mut on_copy = false;
             if let Some(f) = favs {
                 let fav = f.is_favorite_gif(&tile.fav.url);
                 let sr = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 6.0), vec2(28.0, 28.0));
@@ -865,8 +868,22 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Fre
                 let (glyph, c) = if fav { (GLYPH_STAR_FILLED, GOLD) } else { (GLYPH_STAR, if on_star { GOLD } else { Color32::WHITE }) };
                 ui.painter().text(sr.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), c);
             }
+            if better_gif {
+                let cr = Rect::from_min_size(pos2(rect.left() + 6.0, rect.top() + 6.0), vec2(28.0, 28.0));
+                on_copy = ui.rect_contains_pointer(cr);
+                ui.painter().rect_filled(cr, 6.0, Color32::from_black_alpha(if on_copy { 210 } else { 150 }));
+                ui.painter().text(cr.center(), Align2::CENTER_CENTER, icon::LINK, icon_font(14.0), if on_copy { t.accent } else { Color32::WHITE });
+            }
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                *action = Some(if on_star { GifAction::Favourite(tile.fav.clone()) } else { GifAction::Send(tile.send.clone()) });
+                if on_copy {
+                    *action = Some(GifAction::Copy(tile.send.clone()));
+                } else if on_star {
+                    *action = Some(GifAction::Favourite(tile.fav.clone()));
+                } else if better_gif && ui.input(|i| i.modifiers.shift) {
+                    *action = Some(GifAction::SendKeepOpen(tile.send.clone()));
+                } else {
+                    *action = Some(GifAction::Send(tile.send.clone()));
+                }
             }
         }
         if !any_hot {
@@ -980,6 +997,10 @@ impl RustCord {
                 self.close_expression();
                 self.emoji_picker = None;
                 let frame = self.ctx.cumulative_pass_nr();
+                let start_fav = self
+                    .rencord
+                    .enabled(rencord::plugins::better_gif_picker::ID)
+                    .is_some_and(|p| p.settings.bool("openFavourites"));
                 self.compose.expression = Some(ExpressionPicker {
                     channel,
                     tab,
@@ -990,7 +1011,7 @@ impl RustCord {
                     sticker_hovered: None,
                     emoji_search: String::new(),
                     emoji_hovered: None,
-                    gif_page: GifPage::Home,
+                    gif_page: if start_fav { GifPage::Favourites } else { GifPage::Home },
                     favourites_search: String::new(),
                 });
                 self.enter_tab(tab);
@@ -1221,6 +1242,7 @@ impl RustCord {
         // Discord's "Play GIFs when Discord is focused" (and RustCord focused,
         // reduced motion off: `playing` checks those).
         let autoplay = self.discord_setting("gif_auto_play", true);
+        let better_gif = self.rencord.enabled(rencord::plugins::better_gif_picker::ID).is_some();
         let mut action = None;
         let mut played = Vec::new();
         {
@@ -1242,6 +1264,22 @@ impl RustCord {
                     let title = if page == GifPage::Favourites { "Favourites" } else { "Trending GIFs" };
                     let tr = ui.painter().text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, title, strong(15.0), t.header_primary);
                     row.min.x = tr.right() + 12.0;
+                }
+            }
+            if better_gif && !searching {
+                for (pill_page, label) in [(GifPage::Favourites, "Favs"), (GifPage::Trending, "Trend")] {
+                    if page == pill_page {
+                        continue;
+                    }
+                    let pw = 44.0;
+                    let pr = Rect::from_min_size(pos2(row.right() - pw, row.center().y - 12.0), vec2(pw, 24.0));
+                    row.max.x -= pw + 6.0;
+                    let resp = ui.interact(pr, egui::Id::new(("gif_quick_pill", label)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(pr, 6.0, if resp.hovered() { t.bg_hover } else { t.bg_tertiary });
+                    ui.painter().text(pr.center(), Align2::CENTER_CENTER, label, strong(11.5), t.header_primary);
+                    if resp.clicked() {
+                        action = Some(GifAction::Page(pill_page));
+                    }
                 }
             }
             let mut sui = ui.new_child(UiBuilder::new().max_rect(row));
@@ -1272,7 +1310,7 @@ impl RustCord {
                             let note = if q.is_empty() { "No favourites yet: hover a GIF and click its star." } else { "No favourites match that search." };
                             centred_note(ui, t, body, note);
                         } else {
-                            masonry(&mut bui, t, "favourites", &tiles, favs, autoplay, &mut action, &mut played);
+                            masonry(&mut bui, t, "favourites", &tiles, favs, autoplay, better_gif, &mut action, &mut played);
                         }
                     }
                 }
@@ -1284,7 +1322,7 @@ impl RustCord {
                     Some(Ok(list)) => {
                         let tiles: Vec<Tile> = list.iter().map(Tile::from_gif).collect();
                         let salt = if searching { "results" } else { "trending" };
-                        masonry(&mut bui, t, salt, &tiles, favs, autoplay, &mut action, &mut played);
+                        masonry(&mut bui, t, salt, &tiles, favs, autoplay, better_gif, &mut action, &mut played);
                     }
                 }
             } else {
@@ -1301,6 +1339,11 @@ impl RustCord {
         let frame = self.ctx.cumulative_pass_nr();
         match action {
             Some(GifAction::Send(url)) => self.send_gif(url),
+            Some(GifAction::SendKeepOpen(url)) => self.send_gif_with(url, false),
+            Some(GifAction::Copy(url)) => {
+                self.ctx.copy_text(url);
+                self.toast("GIF URL copied.", false);
+            }
             Some(GifAction::Favourite(gif)) => self.toggle_favorite_gif(gif),
             Some(GifAction::Page(next)) => {
                 if let Some(p) = self.compose.expression.as_mut() {
@@ -1406,7 +1449,11 @@ impl RustCord {
         let sections = self.sticker_sections(channel, &search);
         let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let nitro = self.store.me.as_ref().and_then(|m| m.premium_type).unwrap_or(0) > 0;
-        let locked = |s: &StickerItem| !nitro && Some(s.guild) != here;
+        let fake_sticker = self
+            .rencord
+            .enabled(rencord::plugins::fake_nitro::ID)
+            .is_some_and(|p| p.settings.bool("enableStickerBypass") && p.settings.bool("transformStickers"));
+        let locked = |s: &StickerItem| !nitro && !fake_sticker && Some(s.guild) != here;
         // Discord's "Sticker animation" setting: 2 = never.
         let animate = super::sticker_animation() != 2;
         let (mut send, mut hovered) = (None, None);
@@ -1439,7 +1486,7 @@ impl RustCord {
                 // sticker animation is off).
                 paint_sticker(ui, inner, s.id, s.format, hot && animate, lock.then(|| crate::style::rgba(255, 255, 255, 90)));
                 if resp.on_hover_cursor(if lock { CursorIcon::NotAllowed } else { CursorIcon::PointingHand }).clicked() {
-                    send = Some(s.id);
+                    send = Some((s.id, s.name.clone(), s.format, s.guild));
                 }
             });
             ui.ctx().data_mut(|d| d.insert_temp(mem.with("active"), active));
@@ -1450,7 +1497,11 @@ impl RustCord {
                 ui.ctx().data_mut(|d| d.insert_temp(mem.with("collapsed"), collapsed));
             }
             if enter && !search.trim().is_empty() {
-                send = sections.iter().flat_map(|s| s.items.iter()).find(|s| !locked(s)).map(|s| s.id);
+                send = sections
+                    .iter()
+                    .flat_map(|s| s.items.iter())
+                    .find(|s| !locked(s))
+                    .map(|s| (s.id, s.name.clone(), s.format, s.guild));
             }
         }
         // Footer: the hovered sticker (else the last one, else the first).
@@ -1478,7 +1529,16 @@ impl RustCord {
             p.sticker_search = search;
             p.sticker_hovered = shown;
         }
-        if let Some(id) = send {
+        if let Some((id, sname, format, sguild)) = send {
+            let needs_fake = !nitro && Some(sguild) != here;
+            if needs_fake {
+                if let Some(fn_plugin) = self.rencord.enabled(rencord::plugins::fake_nitro::ID) {
+                    let link = rencord::plugins::fake_nitro::format_sticker_link(&fn_plugin.settings, &sname, id, format);
+                    self.close_expression();
+                    self.send_message(channel, link);
+                    return;
+                }
+            }
             self.send_sticker(channel, id);
         }
     }
@@ -1638,7 +1698,9 @@ impl RustCord {
         let mut sui = ui.new_child(UiBuilder::new().max_rect(r.search.with_max_x(tone_button.left() - 12.0)));
         let (resp, _) = search_field(&mut sui, t, search, hint, salt, focus);
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        let sections = self.emoji_sections(search, self.emoji_rules(channel), salt == "react");
+        let allow_fake = salt != "react";
+        let sections = self.emoji_sections(search, self.emoji_rules_for(channel, allow_fake), salt == "react");
+        let copy_md_on = self.rencord.enabled(rencord::plugins::copy_emoji_markdown::ID).is_some();
         let (mut picked, mut hovered, mut anim_now) = (None, None, None);
         if sections.is_empty() {
             centred_note(ui, t, r.body, "No emoji match that search.");
@@ -1674,6 +1736,13 @@ impl RustCord {
                 let size = (cell.width() - 8.0).clamp(20.0, 40.0);
                 let pic = Rect::from_center_size(cell.center(), vec2(size, size));
                 egui::Image::new(uri).show_loading_spinner(false).paint_at(ui, pic);
+                if copy_md_on && resp.secondary_clicked() {
+                    let md = match e.picked() {
+                        PickedEmoji::Unicode(u) => u,
+                        PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if animated { "a" } else { "" }),
+                    };
+                    ui.ctx().copy_text(md);
+                }
                 if lock {
                     // Discord's locked emoji: 60 % black over it, a 16 px lock.
                     ui.painter().rect_filled(pic, 2.0, Color32::from_black_alpha(153));

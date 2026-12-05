@@ -398,6 +398,7 @@ impl RustCord {
         self.leave_group_ui(ctx);
         self.bot_modal_ui(ctx);
         self.threads_popout_ui(ctx);
+        self.summaries_popout_ui(ctx);
         self.inbox_popout(ctx);
         self.context_menu_ui(ctx);
         self.moderation_ui(ctx);
@@ -1505,6 +1506,125 @@ pub fn theme_surface_color(ctx: &egui::Context, at: egui::Pos2, surface: Surface
 impl RustCord {
     /// `user` as they appear in `guild`: Discord lets a member set a display
     /// name style per server, which replaces their own one there.
+    /// Draw Desktop / Mobile / Web / Embedded platform icons for `presence` if
+    /// Rencord's `PlatformIndicators` is enabled for `location` (`"list"`, `"badges"`, or `"messages"`).
+    /// Returns the horizontal width consumed.
+    pub fn paint_platform_indicators(
+        &self,
+        ui: &mut Ui,
+        painter: &egui::Painter,
+        start_x: f32,
+        y: f32,
+        presence: Option<&discord::model::Presence>,
+        location: &str,
+        hover_resp: Option<&Response>,
+    ) -> f32 {
+        let Some(plugin) = self.rencord.enabled(rencord::plugins::platform_indicators::ID) else {
+            return 0.0;
+        };
+        if !plugin.settings.bool(location) {
+            return 0.0;
+        }
+        let Some(p) = presence else { return 0.0 };
+        let color_mobile = plugin.settings.bool("colorMobileIndicator");
+        let platforms: [(&str, &Option<String>, u8); 4] = [
+            ("Desktop", &p.client_status.desktop, 0),
+            ("Mobile", &p.client_status.mobile, 1),
+            ("Web", &p.client_status.web, 2),
+            ("Embedded", &p.client_status.embedded, 3),
+        ];
+        let mut x = start_x;
+        let mut drawn = false;
+        for (name, st, kind) in platforms {
+            let Some(status) = st.as_deref() else { continue };
+            if status == "offline" {
+                continue;
+            }
+            if drawn {
+                x += 3.0;
+            }
+            let c = if kind == 1 && !color_mobile {
+                Color32::from_rgb(0x45, 0xa3, 0x66)
+            } else {
+                status_color(status)
+            };
+            let box_r = Rect::from_center_size(pos2(x + 6.0, y), vec2(12.0, 12.0));
+            match kind {
+                // Desktop monitor
+                0 => {
+                    let screen = Rect::from_center_size(pos2(box_r.center().x, box_r.center().y - 1.5), vec2(10.0, 7.0));
+                    painter.rect_stroke(screen, 1.5, Stroke::new(1.3_f32, c));
+                    painter.line_segment([pos2(box_r.center().x - 2.5, screen.bottom() + 2.5), pos2(box_r.center().x + 2.5, screen.bottom() + 2.5)], Stroke::new(1.3_f32, c));
+                }
+                // Mobile phone
+                1 => {
+                    let body = Rect::from_center_size(box_r.center(), vec2(7.0, 11.0));
+                    painter.rect_stroke(body, 1.5, Stroke::new(1.3_f32, c));
+                    painter.circle_filled(pos2(body.center().x, body.bottom() - 2.0), 0.8, c);
+                }
+                // Web globe
+                2 => {
+                    painter.circle_stroke(box_r.center(), 4.8, Stroke::new(1.2_f32, c));
+                    painter.line_segment([pos2(box_r.left() + 1.5, box_r.center().y), pos2(box_r.right() - 1.5, box_r.center().y)], Stroke::new(1.0_f32, c));
+                    painter.line_segment([pos2(box_r.center().x, box_r.top() + 1.5), pos2(box_r.center().x, box_r.bottom() - 1.5)], Stroke::new(1.0_f32, c));
+                }
+                // Embedded / console
+                _ => {
+                    painter.text(box_r.center(), Align2::CENTER_CENTER, icon::GAME_CONTROLLER, icon_font(11.0), c);
+                }
+            }
+            if ui.rect_contains_pointer(box_r) {
+                let tip = format!("{} on {name}", status_label(status));
+                if let Some(r) = hover_resp {
+                    r.clone().on_hover_text(tip);
+                } else {
+                    ui.interact(box_r, ui.id().with(("plat_tip", name, box_r.min.x as i32, box_r.min.y as i32)), Sense::hover()).on_hover_text(tip);
+                }
+            }
+            x += 12.0;
+            drawn = true;
+        }
+        x - start_x
+    }
+
+    /// Profile banner URL, combining official Nitro banners with Rencord's `USRBG`.
+    pub(crate) fn banner_url_for(&self, user: discord::model::Id, profile: Option<&discord::model::UserProfile>) -> Option<String> {
+        let official = profile.and_then(|p| p.banner_url());
+        let Some(usrbg) = self.rencord.enabled(rencord::plugins::usrbg::ID) else {
+            return official;
+        };
+        let custom = self.usrbg_banners.get(&user).cloned();
+        if usrbg.settings.bool("nitroFirst") {
+            official.or(custom)
+        } else {
+            custom.or(official)
+        }
+    }
+
+    /// Avatar decoration URL, combining official Discord decorations with Rencord's `Decor`.
+    pub(crate) fn decoration_url_for(&self, user: &discord::model::User, playing: bool) -> Option<String> {
+        if let Some(official) = decoration_uri(user, playing) {
+            return Some(official);
+        }
+        let decor_on = self
+            .rencord
+            .enabled(rencord::plugins::decor::ID)
+            .is_some_and(|p| p.settings.bool("agreedToGuidelines"));
+        if !decor_on || user.bot || user.system {
+            return None;
+        }
+        match self.decor_hashes.get(&user.id) {
+            Some(Some(hash)) if !hash.is_empty() => Some(format!("{}/{hash}.png", crate::external_cosmetics::DECOR_CDN)),
+            Some(_) => None,
+            None => {
+                if !self.decor_requested.contains(&user.id) {
+                    self.decor_wanted.borrow_mut().insert(user.id);
+                }
+                None
+            }
+        }
+    }
+
     pub(crate) fn user_in<'a>(&self, user: &'a discord::model::User, guild: Option<discord::model::Id>) -> std::borrow::Cow<'a, discord::model::User> {
         match self.store.member_style(guild, user.id) {
             Some(style) => {

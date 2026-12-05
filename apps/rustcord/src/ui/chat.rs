@@ -382,6 +382,9 @@ fn paint_composer_emoji(ui: &Ui, out: &egui::text_edit::TextEditOutput, text: &s
 /// Discord hides the link text then.
 pub(super) fn link_only_media(m: &Message) -> bool {
     let c = m.content.trim();
+    if rencord::plugins::fake_nitro::parse_fake_nitro_media_url(c).is_some() {
+        return false;
+    }
     let single_url = (c.starts_with("https://") || c.starts_with("http://")) && !c.contains(char::is_whitespace);
     single_url && m.embeds.iter().any(|e| matches!(e.kind.as_deref(), Some("gifv" | "image")))
 }
@@ -737,6 +740,7 @@ impl RustCord {
         let mut open_notify: Option<Rect> = None;
         let (mut start_call, mut start_video, mut toggle_group_members, mut open_invite) = (false, false, false, false);
         let mut open_threads: Option<Pos2> = None;
+        let mut open_summaries: Option<Pos2> = None;
         let mut go_parent: Option<Id> = None;
         let is_forum = channel_kind::is_forum(channel.kind);
         let is_dm = channel.kind == channel_kind::DM;
@@ -877,6 +881,12 @@ impl RustCord {
                         }
                         // (A forum has posts, not messages: nothing to pin.)
                         if !is_forum {
+                            if self.rencord.enabled(rencord::plugins::summaries::ID).is_some() {
+                                let r = header_icon(ui, &t, icon::MESSAGE, self.summaries_popout.is_some(), "Channel Summaries");
+                                if r.clicked() {
+                                    open_summaries = Some(r.rect.right_bottom() + vec2(0.0, 8.0));
+                                }
+                            }
                             let r = header_icon(ui, &t, icon::PIN, self.pins.is_some(), "Pinned Messages");
                             // Where the pins popout hangs (also when a pin notice opens it).
                             ui.ctx().data_mut(|d| d.insert_temp(super::members::pins_button_id(), r.rect));
@@ -940,6 +950,12 @@ impl RustCord {
         }
         if let Some(at) = open_threads {
             self.threads_popout = match self.threads_popout.take() {
+                Some(_) => None,
+                None => Some((ch, at, self.ctx.cumulative_pass_nr())),
+            };
+        }
+        if let Some(at) = open_summaries {
+            self.summaries_popout = match self.summaries_popout.take() {
                 Some(_) => None,
                 None => Some((ch, at, self.ctx.cumulative_pass_nr())),
             };
@@ -2732,7 +2748,7 @@ impl RustCord {
                 let frame = ui.ctx().cumulative_pass_nr();
                 let playing = ui.data(|d| d.get_temp::<(Id, u64)>(egui::Id::new("chat_hover_msg"))).is_some_and(|(id, f)| id == m.id && f + 2 >= frame);
                 paint_avatar(ui, rect, Some(super::avatar_uri(&m.author, 80, playing)), m.display_name());
-                if let Some(deco) = super::decoration_uri(&m.author, playing) {
+                if let Some(deco) = self.decoration_url_for(&m.author, playing) {
                     egui::Image::new(deco).paint_at(ui, rect.expand(rect.width() * 0.1));
                 }
                 open_profile(&resp.on_hover_cursor(CursorIcon::PointingHand), actions);
@@ -2763,6 +2779,16 @@ impl RustCord {
                             ui.add(egui::Image::new(url).fit_to_exact_size(vec2(20.0, 20.0)));
                         }
                         super::bot_badge(ui, t, &m.author);
+                        if self.rencord.enabled(rencord::plugins::platform_indicators::ID).is_some_and(|p| p.settings.bool("messages")) {
+                            if let Some(pres) = self.store.presences.get(&m.author.id) {
+                                let (pr, _) = ui.allocate_exact_size(vec2(0.0, 14.0), Sense::hover());
+                                let painter = ui.painter().clone();
+                                let w = self.paint_platform_indicators(ui, &painter, pr.left(), pr.center().y, Some(pres), "messages", None);
+                                if w > 0.0 {
+                                    ui.allocate_exact_size(vec2(w, 14.0), Sense::hover());
+                                }
+                            }
+                        }
                         ui.add_space(2.0);
                         ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                     });
@@ -3248,10 +3274,43 @@ impl RustCord {
         let masked = super::HIDE_INVITES.load(std::sync::atomic::Ordering::Relaxed).then(|| mask_invites(text));
         let text = masked.as_deref().unwrap_or(text);
         let blocks = markdown::parse(text);
-        // Emoji-only messages are shown "jumbo", like Discord.
+        // Emoji-only messages (including FakeNitro emoji links) are shown "jumbo", like Discord.
+        let fake_nitro_on = self.rencord.enabled(rencord::plugins::fake_nitro::ID).is_some();
+        let only_fake_emojis = fake_nitro_on && {
+            let mut count = 0usize;
+            let mut ok = true;
+            for b in &blocks {
+                let Block::Line { inlines, .. } = b else {
+                    ok = false;
+                    break;
+                };
+                for inl in inlines {
+                    match inl {
+                        Inline::Unicode { .. } | Inline::Emoji { .. } => count += 1,
+                        Inline::Link { url, .. }
+                            if matches!(
+                                rencord::plugins::fake_nitro::parse_fake_nitro_media_url(url),
+                                Some(rencord::plugins::fake_nitro::FakeNitroMedia::Emoji { .. })
+                            ) =>
+                        {
+                            count += 1;
+                        }
+                        Inline::Text(t, _) if t.trim().is_empty() => {}
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    break;
+                }
+            }
+            ok && count > 0
+        };
         let emoji_size = match emoji {
             Some(px) => px,
-            None if markdown::is_emoji_only(&blocks) => 48.0,
+            None if markdown::is_emoji_only(&blocks) || only_fake_emojis => 48.0,
             None => lh.unwrap_or((base * 1.375).round()),
         };
         let is_quote = |b: Option<&Block>| matches!(b, Some(Block::Line { kind: LineKind::Quote, .. }));
@@ -3422,7 +3481,17 @@ impl RustCord {
                         let family = if bold && !st.italic && self.markup_semibold.get() { egui::FontFamily::Name(crate::style::BOLD.into()) } else { crate::style::markup_family(bold, st.italic) };
                         measure(s, FontId::new(size, family))
                     }
-                    Inline::Link { text, style, .. } => measure(text, FontId::new(size, crate::style::markup_family(style.bold, style.italic))),
+                    Inline::Link { text, url, style } => {
+                        match self
+                            .rencord
+                            .enabled(rencord::plugins::fake_nitro::ID)
+                            .and_then(|_| rencord::plugins::fake_nitro::parse_fake_nitro_media_url(url))
+                        {
+                            Some(rencord::plugins::fake_nitro::FakeNitroMedia::Emoji { .. }) => emoji,
+                            Some(rencord::plugins::fake_nitro::FakeNitroMedia::Sticker { .. }) => 160.0,
+                            None => measure(text, FontId::new(size, crate::style::markup_family(style.bold, style.italic))),
+                        }
+                    }
                     Inline::User(id) => chip(format!("@{}", self.user_name(m, *id))),
                     Inline::Channel(id) => chip(self.store.channel_name(*id)) + size + 2.0,
                     Inline::Role(id) => chip(format!("@{}", self.store.role_name(m.guild_id, *id).unwrap_or_else(|| "deleted-role".into()))),
@@ -3573,11 +3642,28 @@ impl RustCord {
                         }
                     }
                     Inline::Link { text, url, style } => {
-                        let mut rt = RichText::new(text).family(crate::style::markup_family(style.bold, style.italic)).size(size).color(t.text_link).line_height(lh);
-                        if style.underline || super::UNDERLINE_LINKS.load(std::sync::atomic::Ordering::Relaxed) {
-                            rt = rt.underline();
+                        let fake_media = self
+                            .rencord
+                            .enabled(rencord::plugins::fake_nitro::ID)
+                            .and_then(|_| rencord::plugins::fake_nitro::parse_fake_nitro_media_url(url));
+                        match fake_media {
+                            Some(rencord::plugins::fake_nitro::FakeNitroMedia::Emoji { id, animated }) => {
+                                let img_url = super::emoji_img(id, animated, 96);
+                                inline_emoji(ui, img_url, size, emoji_size).on_hover_text(format!(":{text}:"));
+                            }
+                            Some(rencord::plugins::fake_nitro::FakeNitroMedia::Sticker { animated, .. }) => {
+                                let img_url = if animated { super::anim(url) } else { url.clone() };
+                                ui.add(egui::Image::new(img_url).fit_to_exact_size(vec2(160.0, 160.0)).rounding(8.0))
+                                    .on_hover_text(text);
+                            }
+                            None => {
+                                let mut rt = RichText::new(text).family(crate::style::markup_family(style.bold, style.italic)).size(size).color(t.text_link).line_height(lh);
+                                if style.underline || super::UNDERLINE_LINKS.load(std::sync::atomic::Ordering::Relaxed) {
+                                    rt = rt.underline();
+                                }
+                                ui.hyperlink_to(rt, url).on_hover_text(url);
+                            }
                         }
-                        ui.hyperlink_to(rt, url).on_hover_text(url);
                     }
                     Inline::User(id) => {
                         let chip = mention_chip(ui, t, format!("@{}", self.user_name(m, *id)), size, None);

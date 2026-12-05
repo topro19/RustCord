@@ -97,7 +97,7 @@ impl RustCord {
                         let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
                         let name = nick.clone().unwrap_or_else(|| user.display_name().to_string());
                         paint_avatar(ui, av, Some(super::avatar_uri(user, 64, resp.hovered())), &name);
-                        if let Some(deco) = super::decoration_uri(user, resp.hovered()) {
+                        if let Some(deco) = self.decoration_url_for(user, resp.hovered()) {
                             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
                         }
                         if !dim {
@@ -141,7 +141,15 @@ impl RustCord {
                                 let date = chrono::DateTime::parse_from_rfc3339(since).map(|d| super::popups::long_date(d.timestamp_millis() as u64)).unwrap_or_default();
                                 resp.clone().on_hover_text(format!("Server boosting since {date}"));
                             }
+                            x = gem.right();
                         }
+                        if !dim {
+                            let pw = self.paint_platform_indicators(ui, &painter, x + 4.0, y, Some(presence), "list", Some(&resp));
+                            if pw > 0.0 {
+                                x += 4.0 + pw;
+                            }
+                        }
+                        let _ = x;
                         if let Some(sub) = &sub {
                             sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
                         }
@@ -274,6 +282,104 @@ impl RustCord {
         }
         if close {
             self.threads_popout = None;
+        }
+    }
+
+    /// Rencord's Summaries popout: groups recent channel messages into topic segments.
+    pub fn summaries_popout_ui(&mut self, ctx: &egui::Context) {
+        let Some((ch, anchor, opened)) = self.summaries_popout else { return };
+        let Some(plugin) = self.rencord.enabled(rencord::plugins::summaries::ID) else {
+            self.summaries_popout = None;
+            return;
+        };
+        let expiry_days = plugin.settings.number("summaryExpiryThresholdDays");
+        let t = self.theme.clone();
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape)) || self.current_channel != Some(ch);
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let summaries = self
+            .store
+            .messages
+            .get(&ch)
+            .map(|cm| rencord::plugins::summaries::summarize_messages(&cm.list, expiry_days, now_secs))
+            .unwrap_or_default();
+        let mut jump_to = None;
+        let area = egui::Area::new(egui::Id::new("summaries_popout"))
+            .order(Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(anchor)
+            .constrain(true)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(t.bg_floating)
+                    .rounding(8.0)
+                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                    .shadow(egui::epaint::Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+                    .show(ui, |ui| {
+                        ui.set_width(440.0);
+                        Frame::none().inner_margin(Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(icon::MESSAGE).font(icon_font(16.0)).color(t.interactive_normal));
+                                ui.label(bold("Summaries").size(16.0).color(t.header_primary));
+                            });
+                        });
+                        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
+                        ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                            Frame::none().inner_margin(12.0).show(ui, |ui| {
+                                ui.set_width(416.0);
+                                if summaries.is_empty() {
+                                    ui.add_space(20.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(bold("No recent conversation topics.").size(15.0).color(t.header_primary));
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new("Scroll up or chat to populate summaries.").size(13.0).color(t.text_muted));
+                                    });
+                                    ui.add_space(20.0);
+                                    return;
+                                }
+                                for s in &summaries {
+                                    let resp = Frame::none()
+                                        .fill(t.bg_primary)
+                                        .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                                        .rounding(8.0)
+                                        .inner_margin(10.0)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(bold(&s.title).size(13.5).color(t.header_primary));
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if ui.add(egui::Button::new(RichText::new("Jump").size(12.0).color(Color32::WHITE)).fill(t.accent).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                                        jump_to = Some(s.start_msg);
+                                                    }
+                                                });
+                                            });
+                                            if !s.subtitle.is_empty() {
+                                                ui.label(RichText::new(&s.subtitle).size(12.5).color(t.text_normal));
+                                            }
+                                            let who = if s.participants.len() > 3 {
+                                                format!("{} +{}", s.participants[..3].join(", "), s.participants.len() - 3)
+                                            } else {
+                                                s.participants.join(", ")
+                                            };
+                                            ui.label(RichText::new(format!("{} msgs • {who} • {}", s.count, format_timestamp(&s.timestamp))).size(11.5).color(t.text_muted));
+                                        });
+                                    let _ = resp;
+                                    ui.add_space(8.0);
+                                }
+                            });
+                        });
+                    });
+            });
+        if let Some(msg) = jump_to {
+            self.jump_to(ch, msg);
+            close = true;
+        }
+        if area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > opened + 1 {
+            close = true;
+        }
+        if close {
+            self.summaries_popout = None;
         }
     }
 

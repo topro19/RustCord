@@ -30,6 +30,10 @@ impl RustCord {
     /// pointer, the wheel zooms further, and another click zooms back out.
     pub fn media_viewer_ui(&mut self, ctx: &egui::Context) {
         let Some(v) = self.viewer.clone() else { return };
+        let unlocked_zoom = self
+            .rencord
+            .enabled(rencord::plugins::unlocked_avatar_zoom::ID)
+            .map(|p| (p.settings.number("zoomMultiplier") as f32).clamp(1.0, 16.0));
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -65,7 +69,8 @@ impl RustCord {
             if wheel != 0.0 {
                 // About ×1.13 per wheel notch, however far a notch scrolls.
                 let notch = ui.ctx().options(|o| o.line_scroll_speed);
-                zoom = (zoom * (wheel / notch * 0.12).exp()).clamp(1.25, 12.0);
+                let max_zoom = unlocked_zoom.map_or(12.0, |m| (m * 4.0).max(12.0));
+                zoom = (zoom * (wheel / notch * 0.12).exp()).clamp(1.25, max_zoom);
             }
             let size = fitted * zoom;
             let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(screen.center());
@@ -97,8 +102,11 @@ impl RustCord {
                         let size = n * scale;
                         let picture = ui.add(egui::Image::new(uri.clone()).fit_to_exact_size(size).rounding(6.0).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::ZoomIn);
                         if picture.clicked() {
-                            // To its real size when that's a good deal bigger, else twice as big.
-                            zoom = (1.0 / scale).clamp(2.0, 6.0);
+                            // To its real size when that's a good deal bigger, else twice as big
+                            // (or UnlockedAvatarZoom's multiplier).
+                            let min_z = unlocked_zoom.unwrap_or(2.0).max(2.0);
+                            let max_z = unlocked_zoom.unwrap_or(6.0).max(6.0);
+                            zoom = (1.0 / scale).max(min_z).clamp(min_z, max_z);
                         }
                         size.x
                     }

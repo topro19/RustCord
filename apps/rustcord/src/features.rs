@@ -758,17 +758,35 @@ impl RustCord {
 
     /// The emoji rules for `channel` (see [`EmojiRules`]).
     pub fn emoji_rules(&self, channel: Option<Id>) -> EmojiRules {
+        self.emoji_rules_for(channel, true)
+    }
+
+    pub fn emoji_rules_for(&self, channel: Option<Id>, allow_fake_nitro: bool) -> EmojiRules {
         let ch = channel.and_then(|c| self.store.channels.get(&c));
         let here = ch.and_then(|c| c.guild_id);
         let external = match ch.filter(|c| c.guild_id.is_some()) {
             Some(c) => self.store.channel_perms(c).map_or(true, |p| p & discord::model::permissions::USE_EXTERNAL_EMOJIS != 0),
             None => true,
         };
-        EmojiRules { here, nitro: self.has_nitro(), external }
+        let fake_nitro = allow_fake_nitro
+            && self
+                .rencord
+                .enabled(rencord::plugins::fake_nitro::ID)
+                .is_some_and(|p| p.settings.bool("enableEmojiBypass"));
+        EmojiRules { here, nitro: self.has_nitro() || fake_nitro, external }
     }
 
-    /// Whether the server emoji `id` can be used in `channel`. An emoji not
-    /// found in any server you're in can't be.
+    /// Whether the server emoji `id` can be used natively in `channel` (ignoring FakeNitro).
+    pub fn real_custom_emoji_access(&self, id: Id, channel: Option<Id>) -> EmojiAccess {
+        let rules = self.emoji_rules_for(channel, false);
+        self.store
+            .guilds
+            .iter()
+            .find_map(|(gid, g)| g.guild.emojis.iter().find(|e| e.id == Some(id)).map(|e| rules.access(*gid, e.animated, e.managed)))
+            .unwrap_or(EmojiAccess::Locked)
+    }
+
+    /// Whether the server emoji `id` can be used in `channel` (including FakeNitro if enabled).
     pub fn custom_emoji_access(&self, id: Id, channel: Option<Id>) -> EmojiAccess {
         let rules = self.emoji_rules(channel);
         self.store
@@ -794,7 +812,13 @@ impl RustCord {
         // (The pickers don't offer these; a Nitro-locked emoji would reach
         // Discord as plain ":name:" text.)
         if let PickedEmoji::Custom { id, .. } = &picked {
-            if self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref())) != EmojiAccess::Usable {
+            let allow_fake = !matches!(picker.target, PickerTarget::React { .. });
+            let access = if allow_fake {
+                self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref()))
+            } else {
+                self.real_custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref()))
+            };
+            if access != EmojiAccess::Usable {
                 return;
             }
         }
@@ -1408,10 +1432,16 @@ impl RustCord {
 
     /// Send a GIF: Discord posts the Tenor link and embeds it.
     pub fn send_gif(&mut self, url: String) {
+        self.send_gif_with(url, true);
+    }
+
+    pub fn send_gif_with(&mut self, url: String, close: bool) {
         let Some(channel) = self.gif_picker.as_ref().map(|g| g.channel) else { return };
-        // (Closes the GIF picker too, letting its clips go.)
-        self.close_expression();
-        self.close_gif_picker();
+        if close {
+            // (Closes the GIF picker too, letting its clips go.)
+            self.close_expression();
+            self.close_gif_picker();
+        }
         self.send_message(channel, url);
     }
 

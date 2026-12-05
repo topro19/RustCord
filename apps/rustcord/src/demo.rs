@@ -1162,7 +1162,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             | Command::Logout { .. }
             | Command::EndSession { .. }
             | Command::Ack { .. }
-            | Command::AckManual { .. } => {}
+            | Command::AckManual { .. }
+            | Command::FetchUsrbg
+            | Command::FetchDecor(_) => {}
         }
     }
 }
