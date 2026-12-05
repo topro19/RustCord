@@ -73,7 +73,7 @@ All 14 plugins below are ported to native Rust hooks in `crates/rencord/src/plug
 <a id="downloads"></a>
 ## 📦 Downloads
 
-Everything is on the [Releases](https://github.com/VRonGitHub/RustCord/releases) page.
+Everything is on this fork's [Releases](https://github.com/topro19/RustCord/releases) page (for upstream builds without the extra plugins, see [VRonGitHub/RustCord/releases](https://github.com/VRonGitHub/RustCord/releases)).
 
 **Windows:** run **`RustCordSetup-<version>.exe`**. Windows 10 (1903 or newer) or Windows 11; no
 administrator rights needed.
@@ -178,7 +178,7 @@ RustCord builds on Windows with the MSVC toolchain.
 **2. Get the code and run it:**
 
 ```powershell
-git clone https://github.com/VRonGitHub/RustCord.git
+git clone https://github.com/topro19/RustCord.git
 cd RustCord
 cargo run --release -- --demo   # demo with simulated servers, no account needed
 cargo run --release             # log in with your Discord account
