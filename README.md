@@ -284,6 +284,20 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | SilentTyping | SilentTyping | Others don't see "is typing…" from you. |
 | NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
 | TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
+| FakeNitro | FakeNitro | Sends external/animated emojis and stickers as CDN/masked links (rendered inline), plus 1080p 60fps Go Live quality defaults. |
+| CopyEmojiMarkdown | CopyEmojiMarkdown | Adds **Copy Emoji Markdown** (`<:name:id>` / `<a:name:id>`) and **Copy Emoji Unicode** actions to the emoji picker. |
+| BetterGifPicker | BetterGifPicker | Puts the Favourites tab first and opens it by default in the GIF picker. |
+| Summaries | Summaries | Generates structured local conversation summaries per channel via **Generate Channel Summary**. |
+| CallTimer | CallTimer | Shows a live call duration timer (`MM:SS` / `HH:MM:SS`) in the voice panel and call stage. |
+| DisableCallIdle | DisableCallIdle | Prevents automatic voice/AFK idle timeout disconnection. |
+| StreamerModeOnStream | StreamerModeOnStream | Automatically enables Streamer Mode when starting Go Live and restores it when the stream ends. |
+| CustomRPC | CustomRPC | Sets a custom Rich Presence activity (name, details, state, timestamps, artwork URLs, and clickable buttons). |
+| PlatformIndicators | PlatformIndicators | Shows per-device status badges (`Desktop`, `Web`, `Mobile`, `Embedded`) beside usernames in chat, members, and profiles. |
+| UnlockedAvatarZoom | UnlockedAvatarZoom | Opens clickable avatars up to full zoom (`2048px`) in the image viewer. |
+| FakeProfileThemes | FakeProfileThemes | Parses and encodes invisible Nitro profile accent/primary colors (`[#primary,#accent]`) inside user bios. |
+| USRBG | USRBG | Loads and displays custom profile banners from the USRBG database. |
+| Decor | Decor | Loads and renders custom avatar decorations from the Decor service. |
+| oneko | oneko | Renders the `oneko.js` pixel cat (`oneko.gif`) chasing your cursor across the window. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
 turned off instead of taking RustCord down.
@@ -327,7 +341,7 @@ impl Plugin for NoReplyMention {
 
 Hooks: `before_send`, `before_edit`, `message_create`, `message_update`, `message_delete`,
 `typing`, `message_actions` / `run_message_action` (context menu), `start` and `stop`. Settings
-are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI.
+are declared with `SettingDef::{bool, number, text, select}` and RustCord draws their UI.
 
 </details>
 
