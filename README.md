@@ -2,11 +2,13 @@
 
 <img src="apps/rustcord/assets/rustcord.svg" width="128" alt="RustCord logo">
 
-# RustCord
+# RustCord (with Extra Rencord Plugins)
 
-**A lightweight, native Discord client for Windows, Linux and macOS, written in Rust.**<br>
-No Electron, no browser engine: one small program that looks and feels like Discord.
+**Fork of [VRonGitHub/RustCord](https://github.com/VRonGitHub/RustCord) (`v0.4.43`) adding 14 Vencord-ported Rencord plugins.**<br>
+Original client created by **[VRonGitHub](https://github.com/VRonGitHub)** — lightweight, native Discord client written in Rust (no Electron, no browser engine).
 
+<a href="#extra-plugins">🔌 Extra Plugins</a> •
+<a href="#credits">🙏 Credits</a> •
 <a href="#downloads">📦 Downloads</a> •
 <a href="#highlights">⚡ Highlights</a> •
 <a href="#showcase">✨ Showcase</a> •
@@ -17,9 +19,8 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 <a href="#architecture">🏗️ Architecture</a> •
 <a href="#faq">❓ FAQ</a>
 
-[![Release](https://img.shields.io/github/v/release/VRonGitHub/RustCord?label=release&color=5865F2)](https://github.com/VRonGitHub/RustCord/releases)
-[![Downloads](https://img.shields.io/github/downloads/VRonGitHub/RustCord/total?color=3ba55c)](https://github.com/VRonGitHub/RustCord/releases)
-[![Stars](https://img.shields.io/github/stars/VRonGitHub/RustCord?color=f0b232)](https://github.com/VRonGitHub/RustCord/stargazers)
+[![Upstream](https://img.shields.io/badge/upstream-VRonGitHub%2FRustCord-5865F2)](https://github.com/VRonGitHub/RustCord)
+[![Release](https://img.shields.io/github/v/release/VRonGitHub/RustCord?label=upstream%20release&color=3ba55c)](https://github.com/VRonGitHub/RustCord/releases)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B-dea584?logo=rust)
 ![UI](https://img.shields.io/badge/ui-egui%20%2F%20OpenGL-e67e22)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-0078d6)
@@ -29,9 +30,45 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 
 </div>
 
+> [!NOTE]
+> **Attribution:** All core RustCord architecture, Discord gateway/voice/video engine, UI, and the Rencord plugin framework belong to **[VRonGitHub](https://github.com/VRonGitHub/RustCord)** (`Copyright (c) 2026 VRonGitHub`). This fork adds 14 native ports of Vencord plugins on top of RustCord `0.4.43`.
+
 > [!WARNING]
 > RustCord is unofficial and not made or endorsed by Discord. Third-party clients are against
 > Discord's Terms of Service and could get your account flagged. Use it at your own risk.
+
+<a id="extra-plugins"></a>
+## 🔌 Extra Plugins Included in This Fork
+
+All 14 plugins below are ported to native Rust hooks in `crates/rencord/src/plugins/` + UI integrations in `apps/rustcord/src/`, and can be toggled or configured under **⚙ → Rencord Plugins**:
+
+### Chat, Emojis & Media
+- **FakeNitro** (`fake_nitro.rs`): Unlocks cross-server and animated custom emojis (`<:name:id>` / `<a:name:id>`) and external stickers by sending CDN/masked links when Nitro isn't present, renders FakeNitro emoji/sticker links inline instead of plain blue hyperlinks (suppressing duplicate embeds), and defaults Go Live screen sharing up to `1080p 60fps`.
+  - *Settings:* `enableEmojiBypass`, `transformEmojis`, `emojiSize` (16–128 px), `enableStickerBypass`, `transformStickers`, `stickerSize` (64–320 px), `enableStreamQualityBypass`, `useHyperLinks`, `hyperLinkText` (`{{NAME}}`).
+- **CopyEmojiMarkdown** (`copy_emoji_markdown.rs`): Adds context-menu/picker actions to copy raw custom emoji markdown (`<:name:id>` / `<a:name:id>`) or Unicode emoji characters directly to the clipboard from the emoji picker.
+- **BetterGifPicker** (`better_gif_picker.rs`): Places the **Favourites** tab first in the GIF picker and opens directly on Favourites when enabled (`openFavourites`).
+- **Summaries** (`summaries.rs`): Generates structured channel conversation summaries locally (participant stats, key topics, timeline) via **Generate Channel Summary**, with configurable retention window (`summaryExpiryThresholdDays`).
+
+### Voice & Streaming
+- **CallTimer** (`call_timer.rs`): Tracks elapsed voice call time and displays a live timer (`MM:SS` / `HH:MM:SS`) in both the voice status panel and call stage header, with configurable `format`.
+- **DisableCallIdle** (`disable_call_idle.rs`): Disables automatic voice idle/AFK disconnect behavior while in a call.
+- **StreamerModeOnStream** (`streamer_mode_on_stream.rs`): Automatically activates Streamer Mode when starting a Go Live stream and restores the previous state when the stream ends.
+
+### Profiles, Presence & Visual Cosmetics
+- **CustomRPC** (`custom_rpc.rs`): Broadcasts a configurable Rich Presence activity through the gateway with full field controls: `type` (Playing / Streaming / Listening / Watching / Competing), `appName`, `appId`, `details`, `state`, `streamUrl`, `timestampMode`, `customTimestamp`, large/small images + tooltips, and two optional URL buttons.
+- **PlatformIndicators** (`platform_indicators.rs`): Renders per-client status indicators (`Desktop`, `Web`, `Mobile`, `Embedded`) beside usernames in chat messages (`messages`), the member list (`list`), and profile headers (`badges`), with toggleable mobile color matching (`colorMobileIndicator`).
+- **UnlockedAvatarZoom** (`unlocked_avatar_zoom.rs`): Lets you click user avatars in profile cards/modals to inspect them at full high-resolution zoom (`zoomMultiplier` / up to `2048px`).
+- **FakeProfileThemes** (`fake_profile_themes.rs`): Reads and renders hidden Discord 3y3 (`[#primary,#accent]`) Nitro-style profile primary and accent theme colors embedded in user bios, with `nitroFirst` priority toggle.
+- **USRBG** (`usrbg.rs`): Fetches custom user profile banners from the USRBG database (`external_cosmetics.rs`) with `nitroFirst` priority and `voiceBackground` support on voice tiles.
+- **Decor** (`decor.rs`): Fetches and renders custom avatar decorations from Decor (`external_cosmetics.rs`), gated behind `agreedToGuidelines`.
+- **oneko** (`oneko.rs`, `apps/rustcord/src/oneko.rs`, `apps/rustcord/assets/oneko.gif`): Renders the classic pixel cat (`256×128` 8×4 sprite sheet from `adryd325/oneko.js`) chasing your cursor across the window with idle/alert/sleep/scratch animations and configurable movement speed (`speed`).
+
+<a id="credits"></a>
+## 🙏 Credits
+- **[VRonGitHub / RustCord](https://github.com/VRonGitHub/RustCord)** — original RustCord client, UI, voice/video/DAVE stack, and Rencord mod architecture (`Copyright (c) 2026 VRonGitHub`).
+- **[Vendicated / Vencord](https://github.com/Vendicated/Vencord)** & plugin authors — original plugin designs and specifications ported to Rencord (`FakeNitro`, `CopyEmojiMarkdown`, `BetterGifPicker`, `Summaries`, `CallTimer`, `DisableCallIdle`, `StreamerModeOnStream`, `CustomRPC`, `PlatformIndicators`, `UnlockedAvatarZoom`, `FakeProfileThemes`, `USRBG`, `Decor`, `oneko`).
+- **[adryd325/oneko.js](https://github.com/adryd325/oneko.js)** — `oneko.gif` sprite sheet and cursor-chasing state machine.
+- **[USRBG](https://github.com/Discord-Custom-Covers/usrbg)** & **[Decor](https://github.com/decor-discord)** — external profile banner and avatar decoration services.
 
 <a id="downloads"></a>
 ## 📦 Downloads
