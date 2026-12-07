@@ -103,12 +103,38 @@ pub struct Watching {
     pub viewers: Vec<Id>,
 }
 
+/// The channel list's "Streaming Now" card.
+#[derive(Clone, Copy)]
+pub struct StreamCard {
+    pub streamer: Id,
+    pub channel: Id,
+    /// Where the card opens.
+    pub at: egui::Pos2,
+    /// The streamer's row in the channel list.
+    pub row: Rect,
+    /// When (egui time) the row or the card was last hovered.
+    pub seen: f64,
+    /// Where the card was drawn last.
+    pub shown: Option<Rect>,
+}
+
+impl StreamCard {
+    /// The pointer is on the card or on the way to it from the row (as tall as both).
+    fn holds(&self, card: Rect, pointer: Option<egui::Pos2>) -> bool {
+        let row = self.row;
+        let between = Rect::from_min_max(pos2(row.right(), row.top().min(card.top())), pos2(card.left(), row.bottom().max(card.bottom())));
+        pointer.is_some_and(|p| card.contains(p) || between.contains(p))
+    }
+}
+
+/// How long the "Streaming Now" card stays once the pointer is off both its row and the card.
+const CARD_GRACE: f64 = 0.3;
+
 /// Go Live bits of the UI that aren't a stream themselves.
 #[derive(Default)]
 pub struct GoLiveUi {
-    /// The channel list's "Streaming Now" card: (streamer, voice channel,
-    /// where, last frame the row or the card was hovered).
-    pub card: Option<(Id, Id, egui::Pos2, u64)>,
+    /// The channel list's "Streaming Now" card.
+    pub card: Option<StreamCard>,
     /// Stream preview pictures by stream key: (asked at, picture URL).
     pub previews: HashMap<String, (Instant, Option<String>)>,
     /// Watch this person once the call you're joining is up.
@@ -166,7 +192,7 @@ pub(crate) fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>
 }
 
 /// `inner` fitted into `outer` keeping its aspect ratio, centred.
-fn fit(outer: Rect, w: f32, h: f32) -> Rect {
+pub(crate) fn fit(outer: Rect, w: f32, h: f32) -> Rect {
     let scale = (outer.width() / w.max(1.0)).min(outer.height() / h.max(1.0));
     Rect::from_center_size(outer.center(), vec2(w * scale, h * scale))
 }
@@ -187,6 +213,16 @@ impl RustCord {
     /// The call you're in can be shared from (connected, not already live).
     pub fn can_go_live(&self) -> bool {
         self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none()
+    }
+
+    fn premium_type(&self) -> u8 {
+        self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0)
+    }
+
+    /// The boost level of the server whose voice channel you're in (None in a DM call).
+    fn voice_guild_tier(&self) -> Option<u8> {
+        let guild = self.voice.as_ref()?.guild?;
+        self.store.guilds.get(&guild)?.guild.premium_tier
     }
 
     pub fn open_share_picker(&mut self) {
@@ -220,8 +256,8 @@ impl RustCord {
             thumbs: HashMap::new(),
             windows_tab: false,
             selected: None,
-            // Discord's defaults: 1080p60 with Nitro, 720p30 without.
-            quality: if self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|p| p > 0) || fake_stream {
+            // Discord's defaults: 1080p60 with the Nitro that allows it (or FakeNitro), 720p30 without.
+            quality: if stream_quality_allowed(self.premium_type(), None, 1080, 60) || fake_stream {
                 voice::StreamQuality { max_height: 1080, fps: 60 }
             } else {
                 voice::StreamQuality { max_height: 720, fps: 30 }
@@ -305,7 +341,7 @@ impl RustCord {
         }
         let me = self.store.me_id();
         let live = self.store.voice.get(&channel).map_or(0, |users| {
-            users.iter().filter(|u| Some(**u) != me && self.store.voice_flags.get(*u).is_some_and(|f| f.streaming)).count()
+            users.iter().filter(|u| Some(**u) != me && self.store.voice_flags_in(channel, **u).streaming).count()
         });
         let multiple = live >= 2;
         // Streams of a call you've left go first; one stream replaces another.
@@ -656,6 +692,8 @@ impl RustCord {
         self.golive_ui.stream_grid = streamer.is_none();
         if streamer.is_some() {
             self.golive_ui.focused = streamer;
+            // The stage holds one picture: the stream takes it from a camera.
+            self.camera.focused = None;
         }
     }
 
@@ -870,8 +908,7 @@ impl RustCord {
     /// What `user` is doing, for stream cards and the stream header:
     /// (verb, name, picture, started at ms).
     pub fn stream_activity(&self, user: Id) -> Option<(&'static str, String, Option<String>, Option<u64>)> {
-        let p = self.store.presences.get(&user)?;
-        let a = p.activities.iter().find(|a| a.kind != 4)?;
+        let a = self.store.activities_of(user).iter().find(|a| a.kind != 4)?;
         let verb = match a.kind {
             1 => "Streaming",
             2 => "Listening to",
@@ -909,11 +946,19 @@ impl RustCord {
 
     /// The channel list's "Streaming Now" card for a hovered streamer: the
     /// stream's picture, what they're doing, and Watch Stream. Stays while the
-    /// pointer is on the row or the card.
+    /// pointer is on the row, the card or the way between them, and for a moment
+    /// after it leaves them, so the pointer can reach the card.
     pub fn stream_card_ui(&mut self, ctx: &egui::Context) {
-        let Some((streamer, channel, at, seen)) = self.golive_ui.card else { return };
-        let frame = ctx.cumulative_pass_nr();
-        if frame > seen + 2 {
+        let Some(mut card) = self.golive_ui.card else { return };
+        let StreamCard { streamer, channel, at, .. } = card;
+        let now = ctx.input(|i| i.time);
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        // Checked before closing: a pointer resting on the card makes no new frames, so the
+        // next one may come long after the last.
+        if card.shown.is_some_and(|shown| card.holds(shown, pointer)) {
+            card.seen = now;
+        }
+        if now - card.seen > CARD_GRACE {
             self.golive_ui.card = None;
             return;
         }
@@ -941,7 +986,9 @@ impl RustCord {
                         });
                     });
                     ui.add_space(8.0);
-                    let (pic, _) = ui.allocate_exact_size(vec2(256.0, 144.0), Sense::hover());
+                    // The picture watches the stream too, like Discord's (#71).
+                    let (pic, pic_resp) = ui.allocate_exact_size(vec2(256.0, 144.0), if watching { Sense::hover() } else { Sense::click() });
+                    watch |= pic_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                     ui.painter().rect_filled(pic, 8.0, Color32::BLACK);
                     match &preview {
                         Some(u) => egui::Image::new(u.as_str()).rounding(Rounding::same(8.0)).paint_at(ui, pic),
@@ -986,14 +1033,18 @@ impl RustCord {
                             .rounding(8.0)
                             .min_size(vec2(256.0, 36.0)),
                     );
-                    watch = b.clicked();
+                    watch |= b.clicked();
                 });
         });
-        if area.response.hovered() || ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.response.rect.contains(p)) {
-            if let Some(c) = self.golive_ui.card.as_mut() {
-                c.3 = frame;
-            }
+        let shown = area.response.rect;
+        card.shown = Some(shown);
+        if area.response.hovered() || card.holds(shown, pointer) {
+            card.seen = now;
+        } else {
+            // Nothing else may repaint once the pointer stops: close on time.
+            ctx.request_repaint_after(Duration::from_secs_f64((card.seen + CARD_GRACE - now).max(0.0) + 0.01));
         }
+        self.golive_ui.card = Some(card);
         if watch {
             self.golive_ui.card = None;
             self.watch_from_list(streamer, channel);
@@ -1004,6 +1055,8 @@ impl RustCord {
     /// each, then Resolution, Frame Rate, "Share audio" and Go Live.
     pub fn share_picker_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
+        let (premium, tier) = (self.premium_type(), self.voice_guild_tier());
+        let mut locked = None;
         let Some(pk) = self.share_picker.as_mut() else { return };
         while let Ok(msg) = pk.rx.try_recv() {
             match msg {
@@ -1123,11 +1176,14 @@ impl RustCord {
                     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
                     ui.add_space(14.0);
                     // Quality and audio.
-                    let chip = |ui: &mut Ui, label: &str, on: bool| -> bool {
+                    // Choices Discord doesn't allow you here stay listed, as in
+                    // Discord, but dimmed: picking one says what unlocks it.
+                    let chip = |ui: &mut Ui, label: &str, on: bool, allowed: bool| -> bool {
                         let g = ui.painter().layout_no_wrap(label.into(), FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
                         let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 12.0), Sense::click());
                         ui.painter().rect(r, 16.0, if on { t.accent } else { overlay(if resp.hovered() { 0.16 } else { 0.08 }) }, Stroke::NONE);
-                        ui.painter().galley(r.min + vec2(11.0, 6.0), g, if on { Color32::WHITE } else { t.text_normal });
+                        let color = if on { Color32::WHITE } else if allowed { t.text_normal } else { t.text_muted };
+                        ui.painter().galley(r.min + vec2(11.0, 6.0), g, color);
                         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
                     };
                     ui.horizontal(|ui| {
@@ -1135,16 +1191,26 @@ impl RustCord {
                         ui.label(RichText::new("RESOLUTION").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
                         for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
-                            if chip(ui, label, pk.quality.max_height == h) {
-                                pk.quality.max_height = h;
+                            let allowed = stream_quality_allowed(premium, tier, h, pk.quality.fps);
+                            if chip(ui, label, pk.quality.max_height == h, allowed) {
+                                if allowed {
+                                    pk.quality.max_height = h;
+                                } else {
+                                    locked = Some(stream_quality_needs(h));
+                                }
                             }
                         }
                         ui.add_space(18.0);
                         ui.label(RichText::new("FRAME RATE").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
                         for fps in [15u32, 30, 60] {
-                            if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps) {
-                                pk.quality.fps = fps;
+                            let allowed = stream_quality_allowed(premium, tier, pk.quality.max_height, fps);
+                            if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps, allowed) {
+                                if allowed {
+                                    pk.quality.fps = fps;
+                                } else {
+                                    locked = Some(stream_quality_needs(pk.quality.max_height));
+                                }
                             }
                         }
                     });
@@ -1177,12 +1243,46 @@ impl RustCord {
                     });
                 });
         });
+        if let Some(needs) = locked {
+            self.toast(needs, false);
+        }
         if let Some((s, q, a)) = go {
             self.share_picker = None;
             self.start_go_live(s, q, a);
         } else if close {
             self.share_picker = None;
         }
+    }
+}
+
+/// Whether Discord lets you stream at `height` (0 = Source) and `fps` in a call,
+/// as Discord web's `canStreamWithSettings` decides for a custom quality:
+///
+/// - 720p at up to 30 FPS: everyone.
+/// - 720p at 60 FPS: Nitro Classic or Nitro, or a server boosted to Level 1.
+/// - 1080p and 1440p: Nitro Classic or Nitro, or a server at Level 2.
+/// - Source: Nitro.
+///
+/// `premium_type` is 0 none, 1 Classic, 2 Nitro, 3 Basic (which adds none of
+/// these); `guild_tier` is the server's boost level (None in a DM call).
+/// Discord holds other streams to a low bitrate, so a 1080p 60 FPS stream from
+/// an account without Nitro reached viewers at a fraction of its frame rate.
+pub(crate) fn stream_quality_allowed(premium_type: u8, guild_tier: Option<u8>, height: u32, fps: u32) -> bool {
+    let mid = matches!(premium_type, 1 | 2);
+    let level = |needed: u8| guild_tier.is_some_and(|tier| tier >= needed);
+    match height {
+        0 => premium_type == 2,
+        1080 | 1440 => mid || level(2),
+        _ => fps <= 30 || mid || level(1),
+    }
+}
+
+/// What unlocks a quality `stream_quality_allowed` refused.
+fn stream_quality_needs(height: u32) -> &'static str {
+    match height {
+        0 => "Streaming at Source resolution needs Nitro.",
+        1080 | 1440 => "Streaming above 720p needs Nitro, or a server boosted to Level 2.",
+        _ => "Streaming at 60 FPS needs Nitro, or a server boosted to Level 1.",
     }
 }
 
@@ -1208,6 +1308,26 @@ fn ids(v: &Value) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_qualities_follow_discords_nitro_and_boost_rules() {
+        use super::stream_quality_allowed as allowed;
+        // (premium type, server boost level) and what each may pick, from
+        // Discord web's quality table (Source needs Nitro, 1080p/1440p need
+        // Nitro Classic/Nitro or Level 2, 720p60 Nitro Classic/Nitro or Level 1).
+        let free = (0, None);
+        for (who, tier) in [free, (3, None), (0, Some(0))] {
+            assert!(allowed(who, tier, 720, 30) && allowed(who, tier, 720, 15));
+            assert!(!allowed(who, tier, 720, 60));
+            assert!(!allowed(who, tier, 1080, 30) && !allowed(who, tier, 1440, 15));
+            assert!(!allowed(who, tier, 0, 30));
+        }
+        assert!(allowed(0, Some(1), 720, 60) && !allowed(0, Some(1), 1080, 30));
+        assert!(allowed(0, Some(2), 1080, 60) && allowed(0, Some(3), 1440, 60));
+        assert!(!allowed(0, Some(3), 0, 15), "Source needs Nitro whatever the boosts");
+        assert!(allowed(1, None, 1440, 60) && allowed(1, None, 720, 60) && !allowed(1, None, 0, 60));
+        assert!(allowed(2, None, 0, 60) && allowed(2, None, 1080, 60));
+    }
 
     #[test]
     fn quality_badges_read_like_discords() {

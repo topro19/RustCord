@@ -1,5 +1,5 @@
-//! Port of Vencord's PlatformIndicators: shows desktop, mobile, web, and
-//! embedded platform badges in member lists, profiles, and chat messages.
+//! Port of Vencord's PlatformIndicators: shows which devices people are
+//! online from (desktop, mobile, web, or console).
 
 use crate::{Plugin, PluginMeta, SettingDef};
 
@@ -12,8 +12,8 @@ impl Plugin for PlatformIndicators {
         PluginMeta {
             id: ID,
             name: "PlatformIndicators",
-            description: "Adds Desktop, Mobile, Web, and Embedded platform icons next to users in member lists, messages, and profiles.",
-            authors: &["Vencord", "RustCord"],
+            description: "Shows which devices people are online from: desktop, mobile, web or console.",
+            authors: &["RustCord", "p4han", "Vencord"],
             vencord_equivalent: Some("PlatformIndicators"),
             default_enabled: true,
         }
@@ -21,10 +21,48 @@ impl Plugin for PlatformIndicators {
 
     fn settings(&self) -> Vec<SettingDef> {
         vec![
-            SettingDef::bool("list", "Show in member list", "Display platform icons next to members.", true),
-            SettingDef::bool("badges", "Show in profiles", "Display platform icons on profile cards.", true),
-            SettingDef::bool("messages", "Show in messages", "Display platform icons beside message authors.", true),
-            SettingDef::bool("colorMobileIndicator", "Color mobile icon", "Match Discord's status color on the mobile indicator.", true),
+            SettingDef::bool(
+                "list",
+                "Show in member & DM lists",
+                "Show platform icons next to names in the member list and DM list.",
+                true,
+            ),
+            SettingDef::bool(
+                "badges",
+                "Show in profiles",
+                "Show platform icons on profile cards.",
+                true,
+            ),
+            SettingDef::bool(
+                "messages",
+                "Show in message headers",
+                "Show platform icons next to author names in chat.",
+                true,
+            ),
+            SettingDef::bool(
+                "colorMobileIndicator",
+                "Color icons by status",
+                "Tint device icons by their status (online, idle, dnd).",
+                true,
+            ),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PluginSettings;
+
+    #[test]
+    fn defaults_match_spec() {
+        let meta = PlatformIndicators.meta();
+        assert_eq!(meta.id, "PlatformIndicators");
+        assert!(meta.default_enabled);
+        let settings = PluginSettings::new(PlatformIndicators.settings(), Default::default());
+        assert!(settings.bool("list"));
+        assert!(settings.bool("badges"));
+        assert!(settings.bool("messages"));
+        assert!(settings.bool("colorMobileIndicator"));
     }
 }

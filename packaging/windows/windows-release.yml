@@ -1,0 +1,138 @@
+# Safely merges upstream VRonGitHub/RustCord updates when conflict-free, builds the
+# Windows installer (RustCordSetup-<version>.exe), and publishes a GitHub Release
+# so installed clients auto-update from this fork without losing plugins.
+name: Fork Sync & Windows Release
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Build Windows installer and publish GitHub Release even if already synced'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-22.04
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/VRonGitHub/RustCord.git
+          git fetch upstream main --tags
+
+      - name: Attempt clean upstream merge
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set +e
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
+          if [ "$BEHIND" -gt 0 ]; then
+            if git merge --no-edit upstream/main; then
+              echo "merged=true" >> "$GITHUB_OUTPUT"
+            else
+              git merge --abort || true
+              echo "merged=false" >> "$GITHUB_OUTPUT"
+              TITLE="Upstream merge conflict — manual sync needed"
+              EXISTING=$(gh issue list --state open --search "$TITLE" --json number --jq '.[0].number // empty')
+              if [ -z "$EXISTING" ]; then
+                gh issue create --title "$TITLE" --body "Automated daily merge from \`VRonGitHub/RustCord\` hit conflicts with this fork's plugins. Resolve locally and push to \`main\` — existing installs stay safely on this fork until updated."
+              fi
+              exit 1
+            fi
+          else
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install system libraries (when merged)
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake nasm \
+            libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+
+      - name: Verify tests after merge
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: cargo test --locked -p discord -p rencord -p rustcord
+
+      - name: Push merged main & decide release
+        id: check
+        run: |
+          VER=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          SHOULD=false
+          if [ "${{ steps.merge.outputs.merged }}" = "true" ]; then
+            git push origin HEAD:main
+            SHOULD=true
+          elif [ "${{ github.event_name == 'workflow_dispatch' && inputs.release }}" = "true" ]; then
+            SHOULD=true
+          fi
+          echo "should_release=$SHOULD" >> "$GITHUB_OUTPUT"
+
+  windows-release:
+    needs: [sync]
+    if: ${{ always() && (github.event_name == 'push' || (needs.sync.result == 'success' && needs.sync.outputs.should_release == 'true')) }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref || 'main' }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test RustCord & Rencord plugins
+        run: cargo test --locked -p discord -p rencord -p rustcord
+
+      - name: Build Windows installer
+        shell: cmd
+        run: call build-installer.cmd
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $tag = "v$ver"
+          $exe = "dist\RustCordSetup-$ver.exe"
+          $sha = "dist\RustCordSetup-$ver.exe.sha256"
+          $exists = gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe $sha --clobber
+          } else {
+            gh release create $tag $exe $sha `
+              --target main `
+              --title "RustCord $ver (with Extra Rencord Plugins)" `
+              --notes "Built from VRonGitHub/RustCord $ver with this fork's ported Rencord plugins preserved. Auto-updates point to topro19/RustCord."
+          }
